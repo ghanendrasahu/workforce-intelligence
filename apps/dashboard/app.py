@@ -23,9 +23,16 @@ employees = st.Page("app_pages/employees.py", title="Employee risk")
 simulator = st.Page("app_pages/simulator.py", title="What-if simulator")
 analyst = st.Page("app_pages/analyst.py", title="AI analyst")
 
-try:
-    health = api.get("/health")
-except api.ApiError:
+# The API is a separate free-tier service that sleeps after 15 minutes idle;
+# waking takes ~30-60s. Poll patiently instead of flashing a false error.
+health: dict | None
+with st.spinner("Waking the analytics service — this can take up to a minute…"):
+    try:
+        health = api.wait_for_health(total_s=75, interval_s=3)
+    except api.ApiError:
+        health = None
+
+if health is None:
     ui.page_header(
         "Workforce intelligence",
         "Attrition risk, retention drivers and team health across the enterprise.",
@@ -35,10 +42,13 @@ except api.ApiError:
         icon_name="briefcase",
     )
     ui.error_state(
-        "The analytics service is not responding right now. It may be waking up.",
+        "The analytics service did not respond within ~75 seconds. It is a separate "
+        "free-tier service and may still be waking up.",
         title="Dashboard unavailable",
-        hint="Refresh the page in a moment.",
+        hint="Retry now — or refresh the page in a moment.",
     )
+    if st.button("Retry now", type="primary"):
+        st.rerun()
     st.stop()
 
 if health.get("status") != "ok":

@@ -12,7 +12,10 @@ probability score.
 
 > **Live demo:** https://workforce-intelligence-ui.onrender.com
 >
-> Free-tier hosting: the first load after idle can take 30-60 seconds.
+> Free-tier hosting: the API sleeps after 15 minutes idle. The dashboard polls
+> `/health` for up to ~75 seconds while it wakes, so the first load shows a
+> spinner instead of an error; if it still doesn't answer, retry with the
+> "Retry now" button.
 
 ## The difference
 
