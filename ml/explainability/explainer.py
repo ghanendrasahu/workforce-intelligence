@@ -2,8 +2,10 @@
 
 Local attributions are converted from log-odds SHAP values into *risk points*
 (percentage-point deltas against the population baseline) so that business
-users can read them directly.
+users can read them directly. Explanations are computed batch-wise: one SHAP
+call serves a single employee or a whole cohort.
 """
+
 from __future__ import annotations
 
 import json
@@ -24,9 +26,13 @@ class AttritionExplainer:
     interventional SHAP with a background sample.
     """
 
-    def __init__(self, model: object, feature_columns: list[str],
-                 background: pd.DataFrame | None = None,
-                 max_background: int = 500) -> None:
+    def __init__(
+        self,
+        model: object,
+        feature_columns: list[str],
+        background: pd.DataFrame | None = None,
+        max_background: int = 500,
+    ) -> None:
         del background, max_background  # kept for API compatibility
         self.model = model
         self.feature_columns = list(feature_columns)
@@ -36,20 +42,21 @@ class AttritionExplainer:
     # ------------------------------------------------------------------
     def global_importance(self, X: pd.DataFrame, top_k: int = 15) -> list[dict[str, float]]:
         sv = self.explainer.shap_values(X[self.feature_columns], check_additivity=False)
-        arr = np.asarray(sv[-1] if isinstance(sv, list) else sv, dtype=float)
-        if arr.ndim == 3:  # (classes, rows, features)
-            arr = arr[-1]
+        arr = self._shap_matrix(sv)
         mean_abs = np.abs(arr).mean(axis=0)
         order = np.argsort(-mean_abs)[:top_k]
         return [
-            {"feature": self.feature_columns[i],
-             "mean_abs_shap": round(float(mean_abs[i]), 5),
-             "risk_points": round(self._logodds_to_points(float(mean_abs[i])), 2)}
+            {
+                "feature": self.feature_columns[i],
+                "mean_abs_shap": round(float(mean_abs[i]), 5),
+                "risk_points": round(self._logodds_to_points(float(mean_abs[i])), 2),
+            }
             for i in order
         ]
 
-    def partial_dependence(self, X: pd.DataFrame, features: list[str],
-                           grid_resolution: int = 12) -> dict[str, dict[str, list[float]]]:
+    def partial_dependence(
+        self, X: pd.DataFrame, features: list[str], grid_resolution: int = 12
+    ) -> dict[str, dict[str, list[float]]]:
         """Model-agnostic marginal-effect curves (handles any column dtype)."""
         model: Any = self.model
         out: dict[str, dict[str, list[float]]] = {}
@@ -68,48 +75,78 @@ class AttritionExplainer:
                 proba = np.asarray(model.predict_proba(modified))[:, 1]
                 preds.append(round(float(np.mean(proba)), 4))
             grid_out: list[Any] = [_json_safe(g) for g in grid]
-            out[feat] = {"grid": [float(g) if isinstance(g, float) else g
-                                  for g in grid_out],
-                         "avg_prediction": [float(p) for p in preds]}
+            out[feat] = {
+                "grid": [float(g) if isinstance(g, float) else g for g in grid_out],
+                "avg_prediction": [float(p) for p in preds],
+            }
         return out
 
     # ------------------------------------------------------------------
     def local_explanation(self, row: pd.Series, top_k: int = 8) -> dict[str, object]:
-        x = pd.DataFrame([row[self.feature_columns]])
+        """Explain one scored row (kept for callers holding a Series)."""
+        return self.local_explanations(pd.DataFrame([row]), top_k=top_k)[0]
+
+    def local_explanations(self, rows: pd.DataFrame, top_k: int = 8) -> list[dict[str, object]]:
+        """Explain many rows with a single SHAP pass; returns one dict per row."""
+        x = rows[self.feature_columns]
         x_enc = self._encode_categories(x)
         sv = self.explainer.shap_values(x_enc, check_additivity=False)
-        vals = self._single_row_shap(sv)
-        contribs = sorted(
-            zip(self.feature_columns, vals, strict=False), key=lambda t: -abs(t[1])
-        )[:top_k]
+        matrix = self._shap_matrix(sv)
+        return self._explain_matrix(matrix, rows, top_k)
 
+    def _explain_matrix(
+        self, matrix: np.ndarray, rows: pd.DataFrame, top_k: int
+    ) -> list[dict[str, object]]:
+        n_rows, n_features = matrix.shape
+        k = min(top_k, n_features)
+        order = np.argsort(-np.abs(matrix), axis=1)[:, :k]
+        selected = np.take_along_axis(matrix, order, axis=1)
+
+        # Risk points are the sequential probability deltas while walking the
+        # features in importance order - fully vectorized via cumulative sums.
+        margins = self.base_margin + np.cumsum(selected, axis=1)
+        previous = np.concatenate([np.full((n_rows, 1), self.base_margin), margins[:, :-1]], axis=1)
+        points = (expit(margins) - expit(previous)) * 100
         baseline_risk = float(expit(self.base_margin))
-        margin = self.base_margin
-        steps: list[dict[str, object]] = []
-        for feat, shap_val in contribs:
-            prev = float(expit(margin))
-            margin += float(shap_val)
-            steps.append({
-                "feature": feat,
-                "value": _json_safe(row[feat]),
-                "shap_log_odds": round(float(shap_val), 4),
-                "risk_points": round((float(expit(margin)) - prev) * 100, 2),
-                "direction": "increases" if shap_val > 0 else "decreases",
-            })
+        final_risk = expit(self.base_margin + matrix.sum(axis=1))
 
-        final_risk = float(expit(self.base_margin + float(np.sum(vals))))
-        return {
-            "baseline_risk": round(baseline_risk, 4),
-            "risk": round(final_risk, 4),
-            "contributions": steps,
-        }
+        names = self.feature_columns
+        explanations: list[dict[str, object]] = []
+        for i in range(n_rows):
+            row = rows.iloc[i]
+            contributions = [
+                {
+                    "feature": names[order[i, j]],
+                    "value": _json_safe(row[names[order[i, j]]]),
+                    "shap_log_odds": round(float(selected[i, j]), 4),
+                    "risk_points": round(float(points[i, j]), 2),
+                    "direction": "increases" if selected[i, j] > 0 else "decreases",
+                }
+                for j in range(k)
+            ]
+            explanations.append(
+                {
+                    "baseline_risk": round(baseline_risk, 4),
+                    "risk": round(float(final_risk[i]), 4),
+                    "contributions": contributions,
+                }
+            )
+        return explanations
 
     # ------------------------------------------------------------------
     @staticmethod
-    def _single_row_shap(sv: object) -> np.ndarray:
-        """Normalize SHAP output variants to a 1-D per-feature array."""
-        arr = np.asarray(sv[-1] if isinstance(sv, list) else sv, dtype=float)
-        return np.atleast_2d(arr)[0]
+    def _shap_matrix(sv: object) -> np.ndarray:
+        """Normalize SHAP output variants to a ``(rows, features)`` matrix."""
+        if isinstance(sv, list):
+            arr = np.asarray(sv[-1], dtype=float)
+        else:
+            arr = np.asarray(sv, dtype=float)
+        if arr.ndim == 1:
+            arr = arr.reshape(1, -1)
+        elif arr.ndim == 3:
+            # (rows, features, classes) or (classes, rows, features)
+            arr = arr[..., -1] if arr.shape[-1] <= 2 else arr[-1]
+        return arr
 
     def _encode_categories(self, X: pd.DataFrame) -> pd.DataFrame:
         """LightGBM sklearn API wants category dtype preserved; nothing to do."""

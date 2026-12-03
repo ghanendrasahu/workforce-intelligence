@@ -1,7 +1,8 @@
 """Shared business/economics helpers."""
+
 from __future__ import annotations
 
-from core.config import Settings
+from core.config import Settings, get_settings
 
 
 def format_money(value: float, currency: str = "INR") -> str:
@@ -17,5 +18,5 @@ def format_money(value: float, currency: str = "INR") -> str:
 
 
 def replacement_cost(annual_salary: float, settings: Settings | None = None) -> float:
-    s = settings or __import__("core.config", fromlist=["get_settings"]).get_settings()
+    s = settings or get_settings()
     return annual_salary * s.replacement_cost_multiplier

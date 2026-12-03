@@ -6,12 +6,11 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Annotated
 
 import numpy as np
 import pandas as pd
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.agent.analyst import ask_analyst
@@ -53,10 +52,15 @@ async def lifespan(app: FastAPI):
         _state["registry"] = registry
         _state["model"] = registry.meta.get("best_model_name")
         _state["fingerprint"] = registry.meta.get("data_fingerprint")
+        # Bind the analyst tool layer once, not on every chat request.
+        from ai.tools import analytics_tools
+
+        analytics_tools.register_all(registry)
         logger.info(
-            "model registry loaded: model=%s data_fingerprint=%s",
+            "model registry loaded: model=%s data_fingerprint=%s employees=%d",
             _state["model"],
             _state["fingerprint"],
+            registry.headcount,
         )
     except FileNotFoundError as exc:
         _state["registry"] = None
@@ -135,29 +139,40 @@ def health() -> HealthResponse:
 
 
 @app.get("/api/v1/employees/search")
-def search_employees(q: str = "", limit: int = 20) -> list[dict]:
+def search_employees(
+    q: str = Query("", max_length=100),
+    limit: int = Query(20, ge=1, le=100),
+) -> list[dict]:
     frame = reg().search_employees(q, limit)
     return frame.to_dict(orient="records")
 
 
-def _risk_payload(r: ModelRegistry, row: pd.Series) -> dict:
-    raw = float(r.raw_scores(pd.DataFrame([row]))[0])
-    cal = float(np.clip(r.calibrated_scores(pd.DataFrame([row]))[0], 0, 1))
-    local = r.local_drivers(row, top_k=6)
-    drivers = [DriverContribution(**c) for c in local["contributions"]]  # type: ignore[arg-type]
-    emp = EmployeeRisk(
-        employee_id=str(row["employee_id"]),
-        department=str(row["department"]),
-        location=str(row["location"]),
-        level=int(row["level"]),
-        salary=float(row["salary"]),
-        risk=round(cal, 4),
-        risk_raw=round(raw, 4),
-        band=r.band(cal),
-        top_drivers=drivers,
-        confidence=r.whatif.confidence(row),
-    )
-    return emp.model_dump()
+def _risk_payloads(r: ModelRegistry, rows: pd.DataFrame) -> list[dict]:
+    """Score a frame once, explain it once, then build API payloads."""
+    if not len(rows):
+        return []
+    raw, calibrated = r.score_frame(rows)
+    calibrated = np.clip(calibrated, 0, 1)
+    explanations = r.local_drivers_batch(rows, top_k=6)
+    confidences = r.whatif.confidence_batch(rows)
+
+    payloads: list[dict] = []
+    for i, (_, row) in enumerate(rows.iterrows()):
+        drivers = [DriverContribution(**c) for c in explanations[i]["contributions"]]
+        emp = EmployeeRisk(
+            employee_id=str(row["employee_id"]),
+            department=str(row["department"]),
+            location=str(row["location"]),
+            level=int(row["level"]),
+            salary=float(row["salary"]),
+            risk=round(float(calibrated[i]), 4),
+            risk_raw=round(float(raw[i]), 4),
+            band=r.band(float(calibrated[i])),
+            top_drivers=drivers,
+            confidence=float(confidences[i]),
+        )
+        payloads.append(emp.model_dump())
+    return payloads
 
 
 @app.get("/api/v1/employees/{employee_id}/risk", response_model=EmployeeRisk)
@@ -166,19 +181,20 @@ def employee_risk(employee_id: str) -> dict:
     row = r.latest_row(employee_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Unknown employee {employee_id}")
-    return _risk_payload(r, row)
+    return _risk_payloads(r, pd.DataFrame([row]))[0]
 
 
 @app.post("/api/v1/risk/batch", response_model=list[EmployeeRisk])
 def batch_risk(payload: BatchRiskRequest) -> list[dict]:
     r = reg()
-    out = []
-    for eid in payload.employee_ids:
-        row = r.latest_row(eid)
-        if row is None:
-            continue
-        out.append(_risk_payload(r, row))
-    return out
+    rows = []
+    for employee_id in payload.employee_ids:
+        row = r.latest_row(employee_id)
+        if row is not None:
+            rows.append(row)
+    if not rows:
+        return []
+    return _risk_payloads(r, pd.DataFrame(rows).reset_index(drop=True))
 
 
 @app.get("/api/v1/insights/global-drivers")
@@ -188,12 +204,10 @@ def global_drivers() -> list[dict]:
 
 @app.get("/api/v1/insights/partial-dependence")
 def partial_dependence_data() -> dict:
-    path = Path(get_settings().metrics_dir) / "pdp.json"
-    if not path.exists():
+    data = reg().partial_dependence()
+    if data is None:
         raise HTTPException(status_code=404, detail="PDP artifacts missing")
-    import json
-
-    return json.loads(path.read_text())  # type: ignore[no-any-return]
+    return data
 
 
 @app.get("/api/v1/analytics/trend")
@@ -209,7 +223,7 @@ def department_metrics() -> list[dict]:
 
 
 @app.get("/api/v1/analytics/high-risk")
-def high_risk(top_k: int = 25) -> list[dict]:
+def high_risk(top_k: int = Query(25, ge=1, le=200)) -> list[dict]:
     return reg().high_risk_employees(top_k).to_dict(orient="records")
 
 
@@ -217,14 +231,17 @@ def high_risk(top_k: int = 25) -> list[dict]:
 def cohort(
     department: str | None = None,
     location: str | None = None,
-    level_min: int = 1,
-    level_max: int = 5,
+    level_min: int = Query(1, ge=1, le=5),
+    level_max: int = Query(5, ge=1, le=5),
 ) -> dict:
     return reg().cohort_analysis(department, location, level_min, level_max)
 
 
 @app.get("/api/v1/employees/{employee_id}/reviews")
-def employee_reviews(employee_id: str, limit: int = 5) -> list[dict]:
+def employee_reviews(
+    employee_id: str,
+    limit: int = Query(5, ge=1, le=50),
+) -> list[dict]:
     rev = reg().reviews_sample(employee_id, limit)
     rev["date"] = rev["date"].astype(str)
     return rev.to_dict(orient="records")
@@ -237,7 +254,7 @@ def whatif_simulate(payload: WhatIfRequest) -> dict:
     row = r.latest_row(payload.employee_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Unknown employee {payload.employee_id}")
-    result = r.whatif.simulate(row, payload.interventions, lambda rows: r.raw_scores(rows))
+    result = r.whatif.simulate(row, payload.interventions, r.raw_scores)
     return {
         "employee_id": payload.employee_id,
         **result.__dict__,
@@ -249,16 +266,12 @@ def whatif_simulate(payload: WhatIfRequest) -> dict:
 @app.post("/api/v1/whatif/scenario")
 def whatif_scenario(payload: ScenarioRequest) -> dict:
     r = reg()
-    sub = r._latest[
-        r._latest["department"].eq(payload.department or r._latest["department"])
-        & r._latest["location"].eq(payload.location or r._latest["location"])
-        & r._latest["level"].between(payload.level_min, payload.level_max)
-    ]
+    sub = r.latest_frame(payload.department, payload.location, payload.level_min, payload.level_max)
     if payload.min_risk is not None:
-        risks = pd.Series(r.calibrated_scores(sub), index=sub.index)
-        sub = sub[risks >= payload.min_risk]
+        # Filter on the cached calibrated risks; scoring happens once at startup.
+        sub = sub[r.risk_scores(sub) >= payload.min_risk]
     sub = sub.head(payload.limit)
-    scenario = r.whatif.cohort_scenario(sub, payload.interventions, lambda rows: r.raw_scores(rows))
+    scenario = r.whatif.cohort_scenario(sub, payload.interventions, r.raw_scores)
     scenario["filter"] = {
         "department": payload.department,
         "location": payload.location,

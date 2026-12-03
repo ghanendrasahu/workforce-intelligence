@@ -58,6 +58,29 @@
 3. **Rolling-origin temporal validation** - splits are derived from timeline length and capped at fully-observable label months to avoid survivor-composition bias.
 4. **Grounded agent** - the LLM orchestrates tools; it never fabricates metrics. Unconfigured credentials yield HTTP 503 rather than an ungrounded answer.
 
+## Serving performance model
+
+`ModelRegistry` is built once at API startup and is immutable for the process
+lifetime (`render.yaml` starts uvicorn without a `--workers` flag, so there is a
+single worker). Anything derived from the artifacts is computed in `__init__` and
+cached, so request handlers do no aggregation over the panel:
+
+- calibrated risk per employee, aligned by position with the latest snapshot frame
+- attrition trend, department scorecard, ranked high-risk list
+- review indices per employee, search haystack, and the serialised metrics /
+  importance artifacts
+
+Scoring is batched: `score_frame` predicts a whole frame once, and the batch risk
+endpoint plus `local_drivers_batch` reuse that single predict pass instead of
+looping per employee. What-if and cohort paths are vectorised (`apply_many`,
+`MarketLookup.resolve_many`, `_unit_costs`), so cost/ROI for a 2,000-person cohort
+is a handful of array operations rather than 2,000 `iterrows()` calls.
+
+Memory is traded deliberately: the full engineered panel is dropped after
+startup, keeping only the latest snapshot frame, the review table and a bounded
+SHAP sample. That keeps the service inside the 512 MB free-tier limit while
+preserving every number the API exposes.
+
 ## Production hardening path (roadmap)
 
 - PostgreSQL + pgvector for snapshot storage and review-embedding retrieval (RAG over free-text corpora)

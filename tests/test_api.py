@@ -1,4 +1,5 @@
 """API contract tests via TestClient (artifacts loaded through lifespan)."""
+
 from __future__ import annotations
 
 
@@ -40,25 +41,26 @@ def test_analytics_endpoints(api_client) -> None:
     assert drivers.status_code == 200
     assert len(drivers.json()) >= 5
 
-    cohort = api_client.get("/api/v1/analytics/cohort",
-                            params={"department": depts.json()[0]["department"]})
+    cohort = api_client.get(
+        "/api/v1/analytics/cohort", params={"department": depts.json()[0]["department"]}
+    )
     assert cohort.status_code == 200
     assert cohort.json()["n_employees"] > 0
 
 
 def test_batch_risk(api_client) -> None:
-    ids = [r["employee_id"] for r in api_client.get(
-        "/api/v1/employees/search", params={"limit": 4}).json()]
+    ids = [
+        r["employee_id"]
+        for r in api_client.get("/api/v1/employees/search", params={"limit": 4}).json()
+    ]
     resp = api_client.post("/api/v1/risk/batch", json={"employee_ids": ids})
     assert resp.status_code == 200
     assert len(resp.json()) == len(ids)
 
 
 def test_whatif_simulate(api_client) -> None:
-    eid = api_client.get("/api/v1/employees/search",
-                         params={"limit": 1}).json()[0]["employee_id"]
-    payload = {"employee_id": eid,
-               "interventions": {"salary_raise_pct": 10, "promotion": False}}
+    eid = api_client.get("/api/v1/employees/search", params={"limit": 1}).json()[0]["employee_id"]
+    payload = {"employee_id": eid, "interventions": {"salary_raise_pct": 10, "promotion": False}}
     resp = api_client.post("/api/v1/whatif/simulate", json=payload)
     assert resp.status_code == 200
     body = resp.json()
@@ -88,15 +90,53 @@ def test_agent_not_configured_returns_503(api_client, monkeypatch) -> None:
 
     get_settings.cache_clear()
     try:
-        resp = api_client.post("/api/v1/agent/ask",
-                               json={"question": "why is attrition up?"})
+        resp = api_client.post("/api/v1/agent/ask", json={"question": "why is attrition up?"})
         assert resp.status_code == 503
     finally:
         get_settings.cache_clear()
 
 
 def test_reviews_endpoint(api_client) -> None:
-    eid = api_client.get("/api/v1/employees/search",
-                         params={"limit": 5}).json()[0]["employee_id"]
+    eid = api_client.get("/api/v1/employees/search", params={"limit": 5}).json()[0]["employee_id"]
     resp = api_client.get(f"/api/v1/employees/{eid}/reviews")
     assert resp.status_code == 200
+
+
+def test_batch_risk_matches_single_employee(api_client) -> None:
+    """Batch scoring must agree exactly with the single-employee endpoint."""
+    ids = [
+        row["employee_id"]
+        for row in api_client.get("/api/v1/employees/search", params={"limit": 4}).json()
+    ]
+    batch = api_client.post("/api/v1/risk/batch", json={"employee_ids": ids})
+    assert batch.status_code == 200
+    for item in batch.json():
+        single = api_client.get(f"/api/v1/employees/{item['employee_id']}/risk").json()
+        assert item["risk"] == single["risk"]
+        assert item["risk_raw"] == single["risk_raw"]
+        assert item["band"] == single["band"]
+        assert item["confidence"] == single["confidence"]
+        assert [d["feature"] for d in item["top_drivers"]] == [
+            d["feature"] for d in single["top_drivers"]
+        ]
+        for a, b in zip(item["top_drivers"], single["top_drivers"], strict=True):
+            assert abs(a["risk_points"] - b["risk_points"]) <= 0.01
+
+
+def test_interventions_are_range_validated(api_client) -> None:
+    too_big = api_client.post(
+        "/api/v1/whatif/scenario",
+        json={"interventions": {"salary_raise_pct": 500}},
+    )
+    assert too_big.status_code == 422
+
+    negative = api_client.post(
+        "/api/v1/whatif/simulate",
+        json={"employee_id": "EMP00001", "interventions": {"workload_reduction_pct": -5}},
+    )
+    assert negative.status_code == 422
+
+
+def test_search_limit_is_bounded(api_client) -> None:
+    assert api_client.get("/api/v1/employees/search", params={"limit": 500}).status_code == 422
+    assert api_client.get("/api/v1/analytics/high-risk", params={"top_k": 0}).status_code == 422

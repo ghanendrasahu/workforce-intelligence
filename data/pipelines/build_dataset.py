@@ -3,6 +3,7 @@
 Defines the single source of truth for feature columns so that training,
 inference and the what-if simulator all operate on identical inputs.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -45,22 +46,20 @@ FEATURE_COLUMNS = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 HORIZON_M = 6
 
 
-def derive_splits(last_month: int, horizon: int,
-                  min_start: int = 6) -> dict[str, tuple[int, int]]:
+def derive_splits(last_month: int, horizon: int, min_start: int = 6) -> dict[str, tuple[int, int]]:
     """Temporal windows: last 3 observable months = test, 3 before = val."""
     cutoff = last_month - horizon
     if cutoff < min_start + 6:
-        raise ValueError(f"timeline too short for horizon {horizon} "
-                         f"(last_month={last_month})")
+        raise ValueError(f"timeline too short for horizon {horizon} (last_month={last_month})")
     return {
         "train": (min_start, cutoff - 6),
         "val": (cutoff - 5, cutoff - 3),
         "test": (cutoff - 2, cutoff),
     }
 
+
 PROMO_TARGET = "promoted_within_12m"
 PROMO_HORIZON = 12
-HORIZON_M = 6
 
 
 @dataclass
@@ -87,9 +86,9 @@ def load_frames(data_dir: str | Path) -> dict[str, pd.DataFrame]:
     }
 
 
-def engineer_features(snapshots: pd.DataFrame,
-                      overtime_mean: float | None = None,
-                      overtime_std: float | None = None) -> tuple[pd.DataFrame, float, float]:
+def engineer_features(
+    snapshots: pd.DataFrame, overtime_mean: float | None = None, overtime_std: float | None = None
+) -> tuple[pd.DataFrame, float, float]:
     df = snapshots.copy()
     df["salary_log"] = np.log(df["salary"].clip(lower=1))
     if overtime_mean is None or overtime_std is None:
@@ -101,19 +100,18 @@ def engineer_features(snapshots: pd.DataFrame,
     # months-since-promotion grow without limit and break temporal transfer.
     df["log_tenure_months"] = np.log1p(df["tenure_months"].clip(lower=0))
     expected = df["level"].map(_LEVEL_EXPECTED_SERIES).astype(float)
-    df["promo_pressure"] = ((df["months_since_promotion"] - expected)
-                            / expected).clip(0, 2)
+    df["promo_pressure"] = ((df["months_since_promotion"] - expected) / expected).clip(0, 2)
     prev = df.groupby(ID_COL)["promotion_count"].shift(12)
-    df["promos_last_12m"] = (df["promotion_count"] - prev.fillna(df["promotion_count"]))\
-        .clip(lower=0)
+    df["promos_last_12m"] = (df["promotion_count"] - prev.fillna(df["promotion_count"])).clip(
+        lower=0
+    )
 
     # Peer-relative context: separates "underpaid vs company" from market-wide
     # drift so late-timeline cross-sections stay informative.
-    df["comp_peer_gap"] = df["comp_ratio"] - df.groupby(TIME_COL)["comp_ratio"].transform(
-        "mean")
-    df["overtime_peer_gap"] = (
-        df["overtime_hours"]
-        - df.groupby(TIME_COL)["overtime_hours"].transform("mean"))
+    df["comp_peer_gap"] = df["comp_ratio"] - df.groupby(TIME_COL)["comp_ratio"].transform("mean")
+    df["overtime_peer_gap"] = df["overtime_hours"] - df.groupby(TIME_COL)[
+        "overtime_hours"
+    ].transform("mean")
     for col in CATEGORICAL_FEATURES:
         df[col] = df[col].astype("category")
     return df, float(overtime_mean), float(overtime_std)
@@ -140,15 +138,21 @@ def build_attrition_bundle(data_dir: str | Path) -> tuple[DatasetBundle, pd.Data
     X_te, y_te = _slice(*windows["test"])
 
     bundle = DatasetBundle(
-        X_train=X_tr, y_train=y_tr, X_val=X_va, y_val=y_va, X_test=X_te, y_test=y_te,
-        feature_columns=FEATURE_COLUMNS, categorical_features=CATEGORICAL_FEATURES,
-        overtime_mean=ot_mean, overtime_std=ot_std,
+        X_train=X_tr,
+        y_train=y_tr,
+        X_val=X_va,
+        y_val=y_va,
+        X_test=X_te,
+        y_test=y_te,
+        feature_columns=FEATURE_COLUMNS,
+        categorical_features=CATEGORICAL_FEATURES,
+        overtime_mean=ot_mean,
+        overtime_std=ot_std,
     )
     return bundle, df
 
 
-def build_promotion_table(df: pd.DataFrame,
-                          horizon: int = PROMO_HORIZON) -> pd.DataFrame:
+def build_promotion_table(df: pd.DataFrame, horizon: int = PROMO_HORIZON) -> pd.DataFrame:
     """promoted_within_12m per snapshot; NaN where the horizon is unobservable.
 
     Requires df sorted by (employee_id, month_index) - true for generator output.
@@ -175,7 +179,8 @@ def build_promotion_table(df: pd.DataFrame,
 
     labels = (window_events > 0).astype(float)
     unobservable = ((~np.isnan(exit_m)) & (exit_m <= months + horizon)) | (
-        np.isnan(exit_m) & (months + horizon > last_m))
+        np.isnan(exit_m) & (months + horizon > last_m)
+    )
     labels[unobservable] = np.nan
 
     out = df[[ID_COL, TIME_COL, "exit_month", "promotion_count"]].copy()
@@ -188,8 +193,7 @@ def main(data_dir: str | Path = "artifacts/data") -> None:
     bundle, _ = build_attrition_bundle(data_dir)
     print(f"train={len(bundle.X_train)} val={len(bundle.X_val)} test={len(bundle.X_test)}")
     print(f"features={bundle.feature_columns}")
-    print(f"positive rate train={bundle.y_train.mean():.3f} "
-          f"test={bundle.y_test.mean():.3f}")
+    print(f"positive rate train={bundle.y_train.mean():.3f} test={bundle.y_test.mean():.3f}")
 
 
 if __name__ == "__main__":

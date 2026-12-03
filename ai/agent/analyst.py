@@ -23,10 +23,25 @@ segment -> recommended intervention with expected impact.
 """
 
 
-def _build_client():
+_CLIENT_CACHE: dict[str, object] = {}
+
+
+def _client_cache_key(settings) -> str:
+    """Identity of the configured endpoint/credential mode (no secret stored)."""
+    return "|".join(
+        [
+            settings.azure_openai_endpoint or "",
+            settings.azure_openai_deployment or "",
+            settings.azure_openai_api_version,
+            "cli" if settings.azure_use_cli_credential else "key",
+            "key-set" if settings.azure_openai_api_key else "key-unset",
+        ]
+    )
+
+
+def _create_client(settings):
     from openai import AzureOpenAI
 
-    settings = _settings()
     endpoint = settings.azure_openai_endpoint
     if endpoint is None:
         raise RuntimeError("AZURE_OPENAI_ENDPOINT is not configured")
@@ -51,6 +66,18 @@ def _build_client():
         timeout=60.0,
         max_retries=1,
     )
+
+
+def _build_client():
+    """Return one shared Azure OpenAI client per configured endpoint."""
+    settings = _settings()
+    key = _client_cache_key(settings)
+    client = _CLIENT_CACHE.get(key)
+    if client is None:
+        client = _create_client(settings)
+        _CLIENT_CACHE.clear()
+        _CLIENT_CACHE[key] = client
+    return client
 
 
 def _settings():

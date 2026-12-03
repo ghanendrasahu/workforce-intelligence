@@ -65,7 +65,7 @@ ai/            grounded analytics tools + Azure OpenAI tool-calling agent
 apps/api       FastAPI service
 apps/dashboard Streamlit executive UI (talks to the API only)
 infrastructure/docker  compose: api · dashboard · postgres · redis · mlflow
-tests/         26 tests: determinism, causal direction, contracts, API, tools
+tests/         57 tests: determinism, causal direction, contracts, API, tools
 ```
 
 ## Quickstart
@@ -113,9 +113,10 @@ docker compose -f infrastructure/docker/docker-compose.yml up --build
 ## Engineering quality
 
 - `ruff check .` clean · `mypy core data ml ai apps` clean
-- `pytest` - 26 tests covering generator determinism, diff-in-diff treatment effect,
+- `pytest` - 57 tests covering generator determinism, diff-in-diff treatment effect,
   horizon-label integrity, quality-gate detection, training smoke, driver-sum
-  consistency, what-if causal direction, API contracts and agent tools
+  consistency, what-if causal direction, API contracts, request validation, agent
+  tools, and scalar-vs-batch equivalence of the vectorised scoring paths
 - GitHub Actions CI runs lint + typecheck + tests on every push/PR
 - No secrets in code: `.env.example` documents every variable
 
