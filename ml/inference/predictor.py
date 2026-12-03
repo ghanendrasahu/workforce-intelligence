@@ -270,7 +270,11 @@ class ModelRegistry:
     # Analytics
     # ------------------------------------------------------------------
     def attrition_window(self) -> pd.DataFrame:
-        """Snapshots from the last 12 observable months (cached)."""
+        """Snapshots from the last 12 observable months (cached, read-only).
+
+        Returned without a copy because it is the largest cached frame; callers
+        must filter into new frames rather than mutate it in place.
+        """
         return self._window
 
     def attrition_trend(self) -> pd.DataFrame:
