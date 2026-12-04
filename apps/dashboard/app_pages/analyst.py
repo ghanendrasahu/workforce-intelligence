@@ -1,14 +1,9 @@
 """AI decision analyst: grounded chat over the analytics tool layer."""
 
 import streamlit as st
-import ui
+import theme
 
 import apps.dashboard.client as api
-
-AVATARS = {
-    "user": ":material/person:",
-    "assistant": ":material/query_stats:",
-}
 
 SUGGESTIONS = {
     "Why is attrition increasing?": ("Why is attrition increasing and which departments drive it?"),
@@ -20,46 +15,51 @@ SUGGESTIONS = {
     ),
 }
 
-ui.page_header(
+theme.masthead(
+    "Conversational analytics",
     "AI decision analyst",
-    "Ask questions about attrition, teams, drivers and interventions. Answers "
-    "are grounded in the platform's analytics engine.",
-    eyebrow="CONVERSATIONAL ANALYTICS",
-    icon_name="message",
+    "Ask questions about attrition, teams, drivers and interventions. Answers are grounded "
+    "in the platform's analytics engine.",
 )
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+
+def _queue(question: str) -> None:
+    st.session_state.pending = question
+
+
 if not st.session_state.messages:
-    ui.empty_state(
-        "Ask about your workforce",
-        "The analyst answers from live attrition, driver and what-if analysis "
-        "rather than general knowledge.",
-        hint="Choose a starting question below or type your own.",
-        icon_name="message",
-    )
+    with st.container(key="panel-briefing"):
+        theme.panel_head(
+            "Briefing",
+            "The analyst answers from live attrition, driver and what-if analysis rather "
+            "than general knowledge. Pick a starting question or write your own below.",
+            eyebrow="Start here",
+        )
+        for index, question in enumerate(SUGGESTIONS, start=1):
+            with st.container(key=f"q{index}"):
+                st.button(
+                    question,
+                    key=f"suggestion-{index}",
+                    on_click=_queue,
+                    args=(SUGGESTIONS[question],),
+                )
 
-    def _queue_suggestion() -> None:
-        selected = st.session_state.get("suggestion")
-        if selected in SUGGESTIONS:
-            st.session_state.pending = SUGGESTIONS[selected]
-
-    st.pills(
-        "Try asking:",
-        list(SUGGESTIONS.keys()),
-        key="suggestion",
-        on_change=_queue_suggestion,
-        label_visibility="collapsed",
-    )
-
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"], avatar=AVATARS[msg["role"]]):
-        st.markdown(msg["content"])
+for index, msg in enumerate(st.session_state.messages):
+    if msg["role"] == "user":
+        with st.container(key=f"ask-{index}"):
+            st.markdown('<div class="wi-ask-label">You asked</div>', unsafe_allow_html=True)
+            st.markdown(msg["content"])
+    else:
+        st.markdown('<div class="wi-answer-label">Analyst</div>', unsafe_allow_html=True)
+        with st.container(key=f"answer-{index}"):
+            st.markdown(msg["content"])
         if msg.get("tools"):
             st.caption("Answer grounded in live analytics.")
 
-prompt = st.chat_input("Ask anything about your workforce...", submit_mode="disable")
+prompt = st.chat_input("Ask anything about your workforce…", submit_mode="disable")
 
 pending = st.session_state.pop("pending", "")
 if pending and prompt is None:
@@ -67,9 +67,11 @@ if pending and prompt is None:
 
 if prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user", avatar=AVATARS["user"]):
+    with st.container(key="ask-live"):
+        st.markdown('<div class="wi-ask-label">You asked</div>', unsafe_allow_html=True)
         st.markdown(prompt)
-    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
+    st.markdown('<div class="wi-answer-label">Analyst</div>', unsafe_allow_html=True)
+    with st.container(key="answer-live"):
         try:
             resp = api.post("/api/v1/agent/ask", {"question": prompt})
             answer = str(resp["answer"])
@@ -78,14 +80,13 @@ if prompt:
             if exc.status_code == 503:
                 answer = (
                     "The AI analyst is not enabled in this environment yet. "
-                    "The overview, employee risk and what-if simulator remain "
-                    "available."
+                    "The overview, employee risk and what-if simulator remain available."
                 )
             else:
                 answer = "The analyst is unavailable right now. Try again in a moment."
             tools = []
         st.markdown(answer)
-        if tools:
-            st.caption("Answer grounded in live analytics.")
+    if tools:
+        st.caption("Answer grounded in live analytics.")
     st.session_state.messages.append({"role": "assistant", "content": answer, "tools": tools})
     st.rerun()

@@ -1,13 +1,13 @@
 [theme]
-base = "dark"
-primaryColor = "#8B93FF"
-backgroundColor = "#0B0D12"
-secondaryBackgroundColor = "#111521"
-textColor = "#E8EBF5"
+base = "light"
+primaryColor = "#0E4C57"
+backgroundColor = "#F4F0E6"
+secondaryBackgroundColor = "#FFFDF8"
+textColor = "#15181C"
 font = "sans serif"
 
 [client]
-toolbarMode = "minimal"
+toolbarMode = "auto"
 showErrorDetails = "none"
 
 [browser]

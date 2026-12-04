@@ -1,7 +1,7 @@
 """What-if simulator: interventions on one employee or a cohort, with ROI."""
 
 import streamlit as st
-import ui
+import theme
 
 import apps.dashboard.client as api
 
@@ -11,12 +11,11 @@ BANDS = {
     "low": ("Low risk", "success"),
 }
 
-ui.page_header(
+theme.masthead(
+    "Scenario planning",
     "What-if simulator",
-    "Re-score employees after retention interventions and estimate the cost, "
-    "risk reduction and return.",
-    eyebrow="SCENARIO PLANNING",
-    icon_name="sliders",
+    "Re-score employees after retention interventions and estimate the cost, risk "
+    "reduction and return.",
 )
 
 
@@ -28,14 +27,27 @@ def departments() -> list[str]:
 
 mode = st.segmented_control("Scope", ["Single employee", "Cohort"], default="Cohort")
 
-with st.sidebar:
-    st.subheader("Interventions")
-    st.caption("Adjust the levers applied in this scenario.")
-    raise_pct = st.slider("Salary adjustment", 0, 30, 10, 1, format="%d%%")
-    workload_cut = st.slider("Workload reduction", 0, 60, 20, 5, format="%d%%")
+with st.container(key="panel-bundle"):
+    theme.panel_head(
+        "Intervention bundle",
+        "Set the levers applied in this scenario. Every result below re-scores the "
+        "model with these values.",
+        eyebrow="Scenario desk",
+    )
+    lever_left, lever_right = st.columns(2, gap="large")
+    with lever_left:
+        raise_pct = st.slider("Salary adjustment", 0, 30, 10, 1, format="%d%%")
+        workload_cut = st.slider("Workload reduction", 0, 60, 20, 5, format="%d%%")
+    with lever_right:
+        engagement_boost = st.slider("Training investment (engagement pts)", 0, 15, 5, 1)
+        coaching = st.slider("Manager coaching (sentiment pts)", 0.0, 0.5, 0.2, 0.1, format="%.1f")
     promote = st.toggle("Accelerate promotion")
-    engagement_boost = st.slider("Training investment (engagement pts)", 0, 15, 5, 1)
-    coaching = st.slider("Manager coaching (sentiment pts)", 0.0, 0.5, 0.2, 0.1)
+    bundle = [f"{raise_pct}% raise", f"{workload_cut}% workload cut"]
+    if promote:
+        bundle.append("promotion fast-track")
+    bundle.append(f"+{engagement_boost} engagement pts")
+    bundle.append(f"+{coaching:.1f} manager sentiment")
+    st.caption(" · ".join(bundle))
 
 params = {
     "salary_raise_pct": float(raise_pct),
@@ -46,14 +58,21 @@ params = {
 }
 
 if mode == "Single employee":
-    ui.section(
-        "Employee scenario",
-        "Re-score one employee after the interventions in the sidebar.",
+    theme.section(
+        "Single employee scenario",
+        "Re-score one person after the intervention bundle above.",
+        eyebrow="Outcome",
     )
-    eid = st.text_input("Employee ID", placeholder="EMP00123")
-    if st.button("Simulate employee", type="primary"):
+    with st.container(key="panel-target"):
+        theme.panel_head(
+            "Target employee",
+            "Enter the employee ID shown on their risk profile.",
+        )
+        eid = st.text_input("Employee ID", placeholder="EMP00123")
+        submitted = st.button("Simulate employee", type="primary")
+    if submitted:
         if not eid.strip():
-            ui.error_state(
+            theme.error_state(
                 "Enter an employee ID before running the simulation.",
                 title="Employee ID required",
                 hint="IDs look like EMP00123.",
@@ -65,7 +84,7 @@ if mode == "Single employee":
                     {"employee_id": eid.strip(), "interventions": params},
                 )
             except api.ApiError:
-                ui.error_state(
+                theme.error_state(
                     "The employee could not be re-scored right now.",
                     title="Simulation unavailable",
                     hint="Check the employee ID or try again in a moment.",
@@ -73,110 +92,213 @@ if mode == "Single employee":
             else:
                 before_label, before_tone = BANDS.get(res["band_before"], ("Before", "neutral"))
                 after_label, after_tone = BANDS.get(res["band_after"], ("After", "neutral"))
-                ui.metric_grid(
-                    [
-                        {
-                            "label": "Risk before",
-                            "value": f"{res['risk_before'] * 100:.1f}%",
-                            "caption": before_label,
-                        },
-                        {
-                            "label": "Risk after",
-                            "value": f"{res['risk_after'] * 100:.1f}%",
-                            "delta": -float(res["reduction_pp"]),
-                            "suffix": " pp",
-                            "good_direction": "down",
-                            "caption": after_label,
-                        },
-                        {
-                            "label": "Risk reduction",
-                            "value": f"{res['reduction_pp']:.1f} pp",
-                            "caption": f"confidence {res['confidence']:.0%}",
-                        },
-                        {
-                            "label": "Annual intervention cost",
-                            "value": f"Rs {res['annual_cost'] / 100000:.1f}L",
-                            "caption": "salary, training and coaching",
-                        },
-                        {
-                            "label": "Expected annual cost avoided",
-                            "value": f"Rs {res['annual_cost_avoided'] / 100000:.1f}L",
-                            "caption": "replacement and lost productivity",
-                        },
-                    ]
-                )
-                st.markdown(
-                    f"Risk band: {ui.badge(before_label, before_tone)} "
-                    f"&rarr; {ui.badge(after_label, after_tone)}",
-                    unsafe_allow_html=True,
-                )
-else:
-    ui.section(
-        "Cohort scenario",
-        "Apply the interventions to a filtered group and compare outcomes.",
-    )
-    c1, c2, c3 = st.columns(3)
-    dept = c1.selectbox("Department", ["All"] + departments())
-    min_risk = c2.slider("Only employees with risk above", 0.0, 0.9, 0.3, 0.05)
-    limit = c3.select_slider("Cohort size cap", [200, 500, 1000, 2000, 5000], value=2000)
+                risk_before = float(res["risk_before"])
+                risk_after = float(res["risk_after"])
+                reduction = float(res["reduction_pp"])
+                cost = float(res["annual_cost"])
+                avoided = float(res["annual_cost_avoided"])
+                roi = avoided / cost if cost else None
+                roi_text = f"{roi:.2f}x" if roi is not None else "—"
 
-    if st.button("Run scenario", type="primary"):
+                outcome, economics = st.columns([1.25, 1], gap="large")
+                with outcome:
+                    with st.container(key="panel-outcome"):
+                        theme.panel_head(
+                            "Risk after intervention",
+                            f"Calibrated six-month exit probability for {res['employee_id']}.",
+                        )
+                        theme.figure_row(
+                            [
+                                {
+                                    "label": "Before",
+                                    "value": f"{risk_before * 100:.1f}",
+                                    "unit": "%",
+                                    "note": before_label,
+                                },
+                                "arrow",
+                                {
+                                    "label": "After",
+                                    "value": f"{risk_after * 100:.1f}",
+                                    "unit": "%",
+                                    "note": after_label,
+                                },
+                                {
+                                    "label": "Reduction",
+                                    "value": f"{reduction:.1f}",
+                                    "unit": "pp",
+                                    "note": "risk points removed",
+                                },
+                            ]
+                        )
+                        theme.comparison_bars(
+                            [
+                                {
+                                    "label": "Before",
+                                    "value": risk_before,
+                                    "display": f"{risk_before * 100:.1f}%",
+                                    "tone": "warning",
+                                },
+                                {
+                                    "label": "After",
+                                    "value": risk_after,
+                                    "display": f"{risk_after * 100:.1f}%",
+                                    "tone": "accent",
+                                },
+                            ],
+                            caption=f"Model confidence {float(res['confidence']):.0%}.",
+                        )
+                        st.markdown(
+                            f"{theme.chip(before_label, before_tone)} "
+                            f'<span style="color:var(--wi-muted)">&rarr;</span> '
+                            f"{theme.chip(after_label, after_tone)}",
+                            unsafe_allow_html=True,
+                        )
+
+                with economics:
+                    with st.container(key="panel-economics"):
+                        theme.panel_head(
+                            "Unit economics",
+                            "Annualised cost of the bundle against the expected cost of "
+                            "replacing this employee.",
+                        )
+                        theme.table(
+                            ["Line", "Per year"],
+                            [
+                                ["Intervention cost", f"Rs {cost / 100000:.1f}L"],
+                                ["Expected cost avoided", f"Rs {avoided / 100000:.1f}L"],
+                                [
+                                    '<span class="strong">Return on spend</span>',
+                                    f'<span class="strong">{roi_text}</span>',
+                                ],
+                            ],
+                            numeric=(1,),
+                        )
+                        if roi is not None:
+                            st.caption(
+                                "Clears break-even at these settings."
+                                if roi >= 1
+                                else "Below break-even at these settings."
+                            )
+
+else:
+    theme.section(
+        "Cohort scenario",
+        "Apply the bundle to a filtered group and compare the aggregate outcome.",
+        eyebrow="Outcome",
+    )
+    with st.container(key="panel-filters"):
+        theme.panel_head("Cohort filters", "Narrow the population before re-scoring.")
+        c1, c2, c3 = st.columns(3, gap="large")
+        dept = c1.selectbox("Department", ["All"] + departments())
+        risk_floor = c2.slider("Only employees with risk above", 0, 90, 30, 5, format="%d%%")
+        limit = c3.select_slider("Cohort size cap", [200, 500, 1000, 2000, 5000], value=2000)
+        submitted = st.button("Run scenario", type="primary")
+
+    if submitted:
         payload = {
             "department": None if dept == "All" else dept,
-            "min_risk": min_risk if min_risk > 0 else None,
+            "min_risk": risk_floor / 100 if risk_floor > 0 else None,
             "limit": limit,
             "interventions": params,
         }
-        with st.spinner("Re-scoring cohort..."):
+        with st.spinner("Re-scoring cohort…"):
             try:
                 sc = api.post("/api/v1/whatif/scenario", payload)
             except api.ApiError:
-                ui.error_state(
+                theme.error_state(
                     "The cohort could not be re-scored right now.",
                     title="Scenario unavailable",
                     hint="Try again in a moment.",
                 )
             else:
                 roi = sc.get("roi_multiple")
-                ui.metric_grid(
-                    [
-                        {
-                            "label": "Employees in scenario",
-                            "value": f"{sc['n_employees']:,}",
-                            "caption": "matched the cohort filters",
-                        },
-                        {
-                            "label": "Avg risk",
-                            "value": f"{sc['avg_risk_after'] * 100:.1f}%",
-                            "delta": (sc["avg_risk_after"] - sc["avg_risk_before"]) * 100,
-                            "suffix": " pp",
-                            "good_direction": "down",
-                            "caption": (f"from {sc['avg_risk_before'] * 100:.1f}%"),
-                        },
-                        {
-                            "label": "Cost avoided / yr",
-                            "value": f"Rs {sc['annual_cost_avoided'] / 100000:.1f}L",
-                            "caption": "expected replacement savings",
-                        },
-                        {
-                            "label": "ROI",
-                            "value": f"{roi:.2f}x" if roi else "—",
-                            "caption": "cost avoided per rupee spent",
-                        },
-                        {
-                            "label": "Intervention cost / yr",
-                            "value": f"Rs {sc['annual_cost_of_intervention'] / 100000:.1f}L",
-                            "caption": "salary, training and coaching",
-                        },
-                        {
-                            "label": "Moved out of high-risk band",
-                            "value": f"{sc['employees_moved_out_of_high_risk']:,}",
-                            "caption": "employees below the threshold",
-                        },
-                    ]
-                )
-                st.caption(
-                    f"Expected attrition falls from "
-                    f"{sc['expected_attrition_before']} to "
-                    f"{sc['expected_attrition_after']}."
-                )
+                before = float(sc["avg_risk_before"])
+                after = float(sc["avg_risk_after"])
+                delta_pp = (after - before) * 100
+                cost = float(sc["annual_cost_of_intervention"])
+                avoided = float(sc["annual_cost_avoided"])
+                n_matched = int(sc["n_employees"])
+                moved = int(sc["employees_moved_out_of_high_risk"])
+                roi_text = f"{float(roi):.2f}x" if roi else "—"
+
+                outcome, economics = st.columns([1.25, 1], gap="large")
+                with outcome:
+                    with st.container(key="panel-outcome"):
+                        theme.panel_head(
+                            "Cohort risk shift",
+                            f"{n_matched:,} employees matched the filters.",
+                        )
+                        theme.figure_row(
+                            [
+                                {
+                                    "label": "Average before",
+                                    "value": f"{before * 100:.1f}",
+                                    "unit": "%",
+                                    "note": "expected attrition proxy",
+                                },
+                                "arrow",
+                                {
+                                    "label": "Average after",
+                                    "value": f"{after * 100:.1f}",
+                                    "unit": "%",
+                                    "note": f"{delta_pp:+.1f} pp",
+                                },
+                                {
+                                    "label": "Moved out",
+                                    "value": f"{moved:,}",
+                                    "note": "below the high-risk line",
+                                },
+                            ]
+                        )
+                        theme.comparison_bars(
+                            [
+                                {
+                                    "label": "Before",
+                                    "value": before,
+                                    "display": f"{before * 100:.1f}%",
+                                    "tone": "warning",
+                                },
+                                {
+                                    "label": "After",
+                                    "value": after,
+                                    "display": f"{after * 100:.1f}%",
+                                    "tone": "accent",
+                                },
+                            ],
+                            caption=(
+                                f"Expected attrition falls from {sc['expected_attrition_before']} "
+                                f"to {sc['expected_attrition_after']}."
+                            ),
+                        )
+
+                with economics:
+                    with st.container(key="panel-economics"):
+                        theme.panel_head(
+                            "Cohort economics",
+                            "Annualised spend and replacement savings for the matched group.",
+                        )
+                        theme.table(
+                            ["Line", "Value"],
+                            [
+                                ["Intervention cost", f"Rs {cost / 100000:.1f}L"],
+                                ["Expected cost avoided", f"Rs {avoided / 100000:.1f}L"],
+                                [
+                                    '<span class="strong">Return on spend</span>',
+                                    f'<span class="strong">{roi_text}</span>',
+                                ],
+                            ],
+                            numeric=(1,),
+                        )
+                        if roi:
+                            st.caption(
+                                "Clears break-even at these settings."
+                                if float(roi) >= 1
+                                else "Below break-even at these settings - target a narrower, "
+                                "higher-risk cohort."
+                            )
+
+theme.note(
+    "Scenario results re-score the calibrated attrition model with the selected levers. "
+    "Costs are annualised estimates; ROI compares expected replacement savings with the "
+    "cost of the bundle."
+)
