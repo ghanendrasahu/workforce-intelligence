@@ -1064,6 +1064,10 @@ def _delta_html(delta: float | None, suffix: str, good_direction: str | None) ->
     if good_direction in ("up", "down") and delta != 0:
         rising = delta > 0
         tone = "good" if (rising == (good_direction == "up")) else "bad"
+    if delta == 0:
+        # A flat change gets a neutral marker - no arrow, because either arrow
+        # would misread as a movement in one direction.
+        return f'<div class="wi-ledger-delta {tone}">{delta:+.1f}{escape(suffix)}</div>'
     arrow = svg("arrow-up", 11) if delta > 0 else svg("arrow-down", 11)
     return f'<div class="wi-ledger-delta {tone}">{arrow}{delta:+.1f}{escape(suffix)}</div>'
 

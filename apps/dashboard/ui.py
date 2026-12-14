@@ -736,10 +736,15 @@ def _metric_html(
         if good_direction in ("up", "down") and delta != 0:
             rising = delta > 0
             tone = "good" if (rising == (good_direction == "up")) else "bad"
-        arrow = "arrow-up" if delta > 0 else "arrow-down"
-        delta_html = (
-            f'<div class="ui-metric-delta {tone}">{svg(arrow, 13)}{delta:+.1f}{suffix}</div>'
-        )
+        if delta == 0:
+            # A flat change gets a neutral marker - no arrow, because either
+            # arrow would misread as a movement in one direction.
+            delta_html = f'<div class="ui-metric-delta {tone}">{delta:+.1f}{suffix}</div>'
+        else:
+            arrow = "arrow-up" if delta > 0 else "arrow-down"
+            delta_html = (
+                f'<div class="ui-metric-delta {tone}">{svg(arrow, 13)}{delta:+.1f}{suffix}</div>'
+            )
     caption_html = f'<div class="ui-metric-caption">{caption}</div>' if caption else ""
     return (
         f'<div class="ui-metric"><div class="ui-metric-label">{label}</div>'
