@@ -1106,6 +1106,8 @@ def figure_row(items: Sequence[dict | str]) -> None:
         if item == "arrow":
             cells.append('<div class="wi-arrow">&rarr;</div>')
             continue
+        if not isinstance(item, dict):
+            continue
         cell = figure(
             str(item.get("label", "")),
             str(item.get("value", "")),
